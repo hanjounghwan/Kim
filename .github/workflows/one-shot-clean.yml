@@ -1,0 +1,91 @@
+name: one-shot-clean
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "결과 반영 방식 (direct=바로 커밋, pr=PR로 제출)"
+        required: true
+        default: "direct"
+        type: choice
+        options: [direct, pr]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Seoul
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.repository.default_branch }}
+
+      # ---------- HTML/CSS/JS 포맷(정리) ----------
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install formatter
+        run: npm i -g prettier
+
+      - name: Prettier format (HTML/CSS/JS/JSON/MD/YAML)
+        run: |
+          npx prettier -w "**/*.{html,css,js,jsx,ts,tsx,json,md,yml,yaml}"
+
+      # ---------- (선택) JS 자동 고침 약간 더 ----------
+      - name: Optional ESLint autofix (규칙 없으면 조용히 통과)
+        run: |
+          npm i -g eslint || true
+          npx eslint . --ext .js,.jsx,.ts,.tsx --fix || true
+
+      # ---------- 커밋/푸시 ----------
+      - name: Commit changes
+        id: commit
+        run: |
+          git config user.name  "one-shot-clean-bot"
+          git config user.email "actions@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "changed=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          if [ "${{ inputs.mode }}" = "direct" ]; then
+            git add -A
+            DIFFSTAT="$(git diff --cached --shortstat || true)"
+            git commit -m "chore: one-shot clean (prettier/eslint) — ${DIFFSTAT}"
+            git push origin HEAD
+            echo "changed=true" >> $GITHUB_OUTPUT
+          else
+            BR="clean/one-shot-$(date +%Y%m%d-%H%M%S)"
+            git checkout -b "$BR"
+            git add -A
+            DIFFSTAT="$(git diff --cached --shortstat || true)"
+            git commit -m "chore: one-shot clean (prettier/eslint) — ${DIFFSTAT}"
+            git push origin "$BR"
+            echo "changed=true" >> $GITHUB_OUTPUT
+            echo "branch=$BR" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Open PR (when mode=pr)
+        if: steps.commit.outputs.changed == 'true' && inputs.mode == 'pr'
+        run: |
+          BASE="${{ github.event.repository.default_branch }}"
+          HEAD="${{ steps.commit.outputs.branch }}"
+          BODY=$'HTML/CSS/JS를 한 번에 포맷/자동고침 했습니다.\n\n- Prettier: html, css, js, ts, jsx/tsx, json, md, yaml\n- ESLint: 규칙이 있으면 --fix 수행(없으면 건너뜀)\n\n리스크 줄이기 위해 로직 변경은 하지 않았습니다.'
+          curl -s -X POST \
+            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/${{ github.repository }}/pulls \
+            -d "{\"title\":\"chore: one-shot clean\",\"head\":\"$HEAD\",\"base\":\"$BASE\",\"body\":\"${BODY//$'\n'/\\n}\"}"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: No change message
+        if: steps.commit.outputs.changed != 'true'
+        run: echo "변경할 내용이 없어서 커밋/PR을 만들지 않았습니다."
